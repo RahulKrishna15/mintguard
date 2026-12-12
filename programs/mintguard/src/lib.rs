@@ -24,4 +24,9 @@ pub mod mintguard {
     ) -> Result<()> {
         instructions::register_token::handle_register_token(ctx, minter, attestors, staleness_window)
     }
+
+    /// IX-02: two different registered attestors publish the latest reserve amount.
+    pub fn post_attestation(ctx: Context<PostAttestation>, amount: u64, timestamp: i64) -> Result<()> {
+        instructions::post_attestation::handle_post_attestation(ctx, amount, timestamp)
+    }
 }
