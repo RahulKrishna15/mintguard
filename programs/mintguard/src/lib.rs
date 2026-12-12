@@ -1,13 +1,27 @@
 pub mod constants;
 pub mod error;
+pub mod instructions;
 pub mod state;
 
 use anchor_lang::prelude::*;
 
 pub use constants::*;
+pub use instructions::*;
 pub use state::*;
 
 declare_id!("4WedZsYFQtY9QFZzPebNekpJMD2ewocUkijvGTpgn4oq");
 
 #[program]
-pub mod mintguard {}
+pub mod mintguard {
+    use super::*;
+
+    /// IX-01: hand the mint authority to MintGuard and record minter, attestors and window.
+    pub fn register_token(
+        ctx: Context<RegisterToken>,
+        minter: Pubkey,
+        attestors: [Pubkey; 3],
+        staleness_window: i64,
+    ) -> Result<()> {
+        instructions::register_token::handle_register_token(ctx, minter, attestors, staleness_window)
+    }
+}
