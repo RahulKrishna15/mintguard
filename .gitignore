@@ -8,3 +8,8 @@ test-ledger
 .yarn
 .surfpool
 .env
+todo.md
+
+# demo app role keypairs (local only)
+app/keys/
+README-draft.md
