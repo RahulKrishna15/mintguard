@@ -24,6 +24,7 @@ use {
         DefaultTerminal,
     },
     solana_signer::Signer,
+    std::time::{Duration, Instant},
 };
 
 fn main() -> Result<()> {
@@ -39,8 +40,23 @@ fn main() -> Result<()> {
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
+    let mut last_refresh = Instant::now();
     while !app.quit {
         terminal.draw(|f| ui::draw(f, app))?;
+
+        // No key for a moment: redraw so the countdown ticks, and now and then re-read
+        // the chain so the status stays true (devnet less often, its RPC is slower).
+        if !event::poll(Duration::from_millis(250))? {
+            let every = match app.network() {
+                Some(Network::Devnet) => Duration::from_secs(5),
+                _ => Duration::from_secs(2),
+            };
+            if app.session.is_some() && app.input.is_none() && last_refresh.elapsed() >= every {
+                app.refresh();
+                last_refresh = Instant::now();
+            }
+            continue;
+        }
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => on_key(terminal, app, key.code)?,
             Event::Mouse(m) => {
