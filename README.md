@@ -26,41 +26,13 @@ A stablecoin promises that every token is backed by something real, but today th
 
 | Tests | Devnet deploy |
 |-------|---------------|
-| ![31 tests passing](ss/screenshot-2026-12-13_20-43-55-zed.png) | ![Program deployed to devnet](ss/screenshot-2026-12-13_21-01-21-zed.png) |
+| ![31 tests passing](ss/tests.png) | ![Program deployed to devnet](ss/devnet-deploy.png) |
 
 ---
 
 ## Architecture
 
-```
-  Issuer Admin ── register_token ──►  not registered yet?  signer is mint authority?
-                                      3 different attestors?  window > 0?
-                                            │
-                                            ├──► creates [config PDA]   minter, attestors, window
-                                            ├──► creates [reserve PDA]  amount 0, t = 0
-                                            └──► token::set_authority (signed by admin)
-                                                 mint authority ──► [config PDA]
-
-  any 2 of X/Y/Z ── post_attestation ──►  2 different signers?  both registered?
-                                          newer than stored?  not in the future?
-                                            │
-                                            ▼
-                                       [reserve PDA]  amount, timestamp   (replaced)
-                                            │
-                                            │ read by mint_tokens
-                                            ▼
-  Minter ── mint_tokens ──►  signer is minter?  amount > 0?  attestation exists?
-                             attestation within window?  supply + amount <= reserve?
-                                            │ yes
-                                            ▼
-                             token::mint_to (signed by [config PDA] seeds)
-                                            │
-                                            ▼
-                             recipient token account += amount,  mint supply += amount
-
-  any other wallet ── token::mint_to directly ──►  refused by the token program
-                                                   (the mint authority is the config PDA)
-```
+![MintGuard architecture](ss/architecture.png)
 
 The program enforces:
 
