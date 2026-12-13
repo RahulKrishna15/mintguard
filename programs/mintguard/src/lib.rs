@@ -29,4 +29,9 @@ pub mod mintguard {
     pub fn post_attestation(ctx: Context<PostAttestation>, amount: u64, timestamp: i64) -> Result<()> {
         instructions::post_attestation::handle_post_attestation(ctx, amount, timestamp)
     }
+
+    /// IX-03: the minter mints, only if a fresh attestation covers the new supply.
+    pub fn mint_tokens(ctx: Context<MintTokens>, amount: u64) -> Result<()> {
+        instructions::mint_tokens::handle_mint_tokens(ctx, amount)
+    }
 }
