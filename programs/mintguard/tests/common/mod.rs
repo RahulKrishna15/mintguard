@@ -5,7 +5,7 @@
 use {
     anchor_lang::{
         error::ERROR_CODE_OFFSET,
-        prelude::Pubkey,
+        prelude::{Clock, Pubkey},
         solana_program::{instruction::Instruction, system_program},
         AccountDeserialize, InstructionData, ToAccountMetas,
     },
@@ -91,6 +91,35 @@ impl Env {
         self.register_as(&admin, attestors, WINDOW)
     }
 
+    /// post_attestation signed by `a` and `b` (`a` pays the fee).
+    pub fn attest_with(&mut self, a: &Keypair, b: &Keypair, amount: u64, timestamp: i64) -> TxResult {
+        let ix = Instruction::new_with_bytes(
+            mintguard::id(),
+            &mintguard::instruction::PostAttestation { amount, timestamp }.data(),
+            mintguard::accounts::PostAttestation {
+                attestor_a: a.pubkey(),
+                attestor_b: b.pubkey(),
+                config: self.config,
+                reserve: self.reserve,
+            }
+            .to_account_metas(None),
+        );
+        send(&mut self.svm, &[ix], a, &[b])
+    }
+
+    /// The happy path: attestors 0 and 1 sign.
+    pub fn attest(&mut self, amount: u64, timestamp: i64) -> TxResult {
+        let (a, b) = (self.attestors[0].insecure_clone(), self.attestors[1].insecure_clone());
+        self.attest_with(&a, &b, amount, timestamp)
+    }
+
+    /// Sets the on-chain clock to the given unix timestamp.
+    pub fn set_time(&mut self, unix_timestamp: i64) {
+        let mut clock: Clock = self.svm.get_sysvar();
+        clock.unix_timestamp = unix_timestamp;
+        self.svm.set_sysvar(&clock);
+    }
+
     pub fn config(&self) -> Config {
         read_account(&self.svm, &self.config)
     }
@@ -123,8 +152,13 @@ pub fn pdas(mint: &Pubkey) -> (Pubkey, Pubkey) {
 pub fn send(svm: &mut LiteSVM, ixs: &[Instruction], payer: &Keypair, extra: &[&Keypair]) -> TxResult {
     let blockhash = svm.latest_blockhash();
     let msg = Message::new_with_blockhash(ixs, Some(&payer.pubkey()), &blockhash);
+    // One signature per key, as a wallet would: the same keypair passed twice signs once.
     let mut signers: Vec<&Keypair> = vec![payer];
-    signers.extend_from_slice(extra);
+    for kp in extra {
+        if !signers.iter().any(|s| s.pubkey() == kp.pubkey()) {
+            signers.push(kp);
+        }
+    }
     let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), &signers[..]).unwrap();
     let res = svm.send_transaction(tx);
     svm.expire_blockhash(); // so an identical retry is not rejected as a duplicate
