@@ -2810,15 +2810,10 @@ dependencies = [
  "anchor-spl",
  "litesvm",
  "litesvm-token",
- "solana-commitment-config",
  "solana-keypair",
  "solana-message",
- "solana-program-pack",
- "solana-rpc-client",
  "solana-signer",
- "solana-system-interface 3.3.0",
  "solana-transaction",
- "spl-token-interface 3.0.0",
 ]
 
 [[package]]
