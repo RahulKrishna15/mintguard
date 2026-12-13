@@ -1,91 +1,160 @@
 # MintGuard
 
-Reserve-checked minting for Solana tokens.
+**Reserve-checked minting for Solana tokens.** MintGuard holds a token's mint authority in a PDA and refuses any mint that would push supply above the reserves that 2 of 3 attestors last signed for, or that relies on an attestation older than the staleness window.
 
-MintGuard takes over a token's mint authority through a PDA, so no single person or key can mint on their own. Every mint request is checked against the latest reserve attestation, a report of how much backing the issuer holds, signed by 2 of 3 registered attestors. If the new total supply would go above the attested reserves, or the attestation is older than the staleness window, the mint fails.
+Program ID (devnet): [`C8aMyjfk4RTBJhj5Ugj9RynJyJni1XzAVx3cuFyxCHrU`](https://explorer.solana.com/address/C8aMyjfk4RTBJhj5Ugj9RynJyJni1XzAVx3cuFyxCHrU?cluster=devnet)
 
-An issuer joins by handing its mint authority to MintGuard. Nothing about the token itself has to change.
+---
 
-## Team
+## What it does
 
-- Rahul Krishna ([voidryn_who])
-- Leela Sankhar ([0xleelu])
+A stablecoin promises that every token is backed by something real, but today the only thing enforcing that is whoever holds the mint key. If that key leaks, or the minting code has a bug, unbacked tokens hit the market before anyone notices. Cashio lost about $52.8M this way in March 2022. MintGuard turns "trust our monthly report" into a rule the chain checks on every mint.
 
-## Scope
+- **Issuer Admin**: registers an existing token, handing its mint authority to MintGuard, and sets the minter, the three attestors and the staleness window.
+- **Attestors**: post reserve reports. Each report needs signatures from 2 different registered attestors and replaces the previous one.
+- **Minter**: the issuer's operations key. It asks for new mints, and MintGuard decides whether they go through.
 
-In scope:
+**The mint authority is a PDA.** `register_token` moves the token's mint authority to the `config` PDA with `set_authority`. From then on no wallet can call the token program's `mint_to` directly. Every mint goes through `mint_tokens`, which signs the CPI with the PDA's seeds only after the checks pass.
 
-- An Anchor program on devnet for one stablecoin (SPL Token)
-- Mint authority held by a program PDA
-- Attestations signed by 2 of 3 attestors
-- Mints refused when they would exceed reserves or the attestation is stale
-- Tests for each of these cases
+**Nothing about the token changes.** It is a plain SPL Token mint. An issuer joins by handing over the mint authority; holders, accounts and decimals stay the same.
 
-Out of scope: releasing the mint authority back to the issuer, real oracles, attestor rotation, multiple tokens, Token-2022.
+**Units.** Reserves are stored in the token's base units (6 decimals), so `supply` and `reserve.amount` are compared directly.
+
+---
+
+## Screenshots
+
+| Tests | Devnet deploy |
+|-------|---------------|
+| ![31 tests passing](ss/tests.png) | ![Program deployed to devnet](ss/devnet-deploy.png) |
+
+---
+
+## Architecture
+
+![MintGuard architecture](ss/architecture.png)
+
+The program enforces:
+
+- Only the token's current mint authority can register it, and only once.
+- An attestation needs two different registered attestors. One attestor signing twice, or an outsider co-signing, is refused.
+- A mint is refused when no attestation exists, when the latest one is older than the staleness window, when the new supply would exceed reserves, or when the amount is zero.
+- After registration, no wallet can mint the token except through MintGuard.
+
+---
 
 ## Instructions
 
-| ID    | Handler            | Signer             | What it does |
-|-------|--------------------|--------------------|--------------|
-| IX-01 | `register_token`   | Issuer admin       | Moves the mint authority to the config PDA; records minter, attestors and staleness window |
-| IX-02 | `post_attestation` | 2 of 3 attestors   | Replaces the stored reserve amount and timestamp |
-| IX-03 | `mint_tokens`      | Minter             | Mints only if a fresh attestation covers the new supply |
+| Instruction | Caller | Effect |
+|-------------|--------|--------|
+| `register_token(minter, attestors, staleness_window)` | issuer admin (current mint authority) | Creates `config` and `reserve`, moves the mint authority to the `config` PDA |
+| `post_attestation(amount, timestamp)` | 2 of 3 attestors | Replaces the stored reserve amount and timestamp |
+| `mint_tokens(amount)` | minter | Mints to the recipient if a fresh attestation covers the new supply |
 
-Accounts are PDAs of the mint: `config` at `["config", mint]` (also the mint authority) and `reserve` at `["reserve", mint]`.
+Errors:
 
-## Devnet
+| Instruction | Errors |
+|-------------|--------|
+| `register_token` | `NotMintAuthority`, `AlreadyRegistered`, `DuplicateAttestors`, `ZeroWindow` |
+| `post_attestation` | `NotAttestor`, `NotEnoughAttestors`, `TimestampNotNewer`, `TimestampInFuture` |
+| `mint_tokens` | `NotMinter`, `NoAttestation`, `StaleAttestation`, `ExceedsReserves`, `ZeroAmount` |
 
-Program ID: [`4WedZsYFQtY9QFZzPebNekpJMD2ewocUkijvGTpgn4oq`](https://explorer.solana.com/address/4WedZsYFQtY9QFZzPebNekpJMD2ewocUkijvGTpgn4oq?cluster=devnet)
+---
 
-## Build and test
+## Accounts & PDAs
 
-Requirements: Rust (the repo pins 1.98.0), Solana CLI with platform-tools v1.57 (Agave 4.3.0 or later), and Anchor CLI 1.1.2.
+| Account | Seeds | Fields |
+|---------|-------|--------|
+| `Config` | `["config", mint]` | `admin`, `mint`, `minter`, `attestors: [Pubkey; 3]`, `staleness_window`, `bump` |
+| `Reserve` | `["reserve", mint]` | `amount`, `timestamp`, `bump` |
 
-Devnet only accepts programs built for sBPF v3, and the tests load the same v3 binary that gets deployed:
+The `config` PDA is also the token's mint authority. A `reserve` with `timestamp = 0` means no attestation has been posted yet.
+
+---
+
+## What changed from the original spec
+
+The program follows the specification's three instructions and nineteen requirements. A few details were tightened while building it:
+
+- **A negative staleness window is refused too.** The spec only names zero. A negative window is just as unusable, so `ZeroWindow` covers both.
+- **`config` and `reserve` use `init_if_needed`.** A second registration then reaches the handler and fails with `AlreadyRegistered`, not a generic "account already in use" error.
+- **Extra edge cases are tested.** An attestation exactly at the window edge is accepted, a timestamp equal to now is accepted, reserves can go down (and stop minting), a huge amount cannot overflow, and a recipient account or `config` for a different mint is refused.
+- **SPL Token only.** The Letter of Intent mentioned Token-2022; the spec moved it out of scope.
+- **The terminal app replaces the devnet example script.** It runs the same flow, plus every refusal case, against Surfpool or devnet.
+
+---
+
+## Layout
+
+```
+mintguard/
+├── programs/mintguard/
+│   ├── src/
+│   │   ├── lib.rs                    # program entry, instruction handlers
+│   │   ├── state.rs                  # Config, Reserve
+│   │   ├── error.rs                  # MintGuardError, one per refusal
+│   │   ├── constants.rs              # PDA seeds
+│   │   └── instructions/
+│   │       ├── register_token.rs     # IX-01
+│   │       ├── post_attestation.rs   # IX-02
+│   │       └── mint_tokens.rs        # IX-03
+│   └── tests/
+│       ├── common/mod.rs             # LiteSVM setup and helpers
+│       ├── register_token.rs         # REQ-01 to REQ-06
+│       ├── post_attestation.rs       # REQ-07 to REQ-11
+│       ├── mint_tokens.rs            # REQ-12 to REQ-17
+│       └── fuzz.rs                   # REQ-18, REQ-19
+├── app/src/
+│   ├── main.rs                       # terminal app entry and event loop
+│   ├── app.rs                        # actions and state
+│   ├── chain.rs                      # RPC, role keypairs, Surfpool
+│   └── ui.rs                         # ratatui screens
+├── ss/                               # screenshots
+└── Anchor.toml
+```
+
+Tests run the compiled sBPF v3 program in [LiteSVM](https://github.com/LiteSVM/litesvm). Each test name starts with the requirement it checks (`req01_...` to `req19_...`). The fuzz tests run long random sequences of attestations, mints and clock moves with fixed seeds, so a failure replays the same way.
+
+---
+
+## Run it yourself
+
+**1. Install the tools.** Rust (the repo pins 1.98.0), Solana CLI 4.3.0 or later (platform-tools v1.57), Anchor CLI 1.1.2, and [Surfpool](https://github.com/txtx/surfpool) for the local app.
+
+**2. Build.** Devnet only accepts sBPF v3 programs, and Anchor 1.1.2 on its own builds v0, so run `cargo build-sbf` after `anchor build`:
 
 ```bash
-anchor build                      # IDL and types
+anchor build
 cd programs/mintguard && cargo build-sbf --tools-version v1.57 --arch v3 && cd ../..
+```
+
+**3. Test.** Runs all 31 tests against the same binary that gets deployed:
+
+```bash
 cargo test
 ```
 
-With Agave 4.3.0 or later as the active Solana CLI, `--tools-version v1.57` can be left out. Anchor 1.1.2 on its own builds sBPF v0, so run the `cargo build-sbf` step after `anchor build`.
-
-The tests run the compiled program in [LiteSVM](https://github.com/LiteSVM/litesvm). They are grouped by instruction, and each test name starts with the requirement it checks (`req01_...` to `req19_...`):
-
-| File | Covers |
-|------|--------|
-| `tests/register_token.rs` | REQ-01 to REQ-06 |
-| `tests/post_attestation.rs` | REQ-07 to REQ-11 |
-| `tests/mint_tokens.rs` | REQ-12 to REQ-17 |
-| `tests/fuzz.rs` | REQ-18 and REQ-19: long random sequences of attestations, mints and clock moves, with fixed seeds so a failure replays the same way |
-
-## Deploy
-
-Deploying a v3 program needs Solana CLI 4.3.0 or later:
+**5. Run the terminal app.** Pick **Local test** (the app starts Surfpool and loads the program) or **Devnet test** (the deployed program, paid for by `~/.config/solana/id.json`, which needs at least 0.05 SOL). The minter, attestors X, Y, Z and an outsider each get a keypair in `app/keys/`, so you can act as any role from one screen:
 
 ```bash
-solana program deploy target/deploy/mintguard.so --program-id target/deploy/mintguard-keypair.json -u devnet
+cargo run -p mintguard-app
 ```
 
-## Devnet demo
+From the app you can create a stablecoin, register it, post attestations (X + Y, Y + Z, X alone, X + outsider), mint, try to mint directly or take the authority back, and on local move the clock 6 or 25 hours to watch an attestation go stale. On devnet the staleness window is 120 seconds, since the clock can't be moved there.
 
-`programs/mintguard/examples/devnet_demo.rs` runs the main flow against the deployed program. It uses `~/.config/solana/id.json` as the issuer admin and fee payer (`MINTGUARD_WALLET` overrides it), and creates a fresh mint, minter and attestors on every run:
+---
 
-```bash
-cargo run --example devnet_demo
-```
+## Roadmap
 
-One run, on mint [`Aw8xmj4cHNVBcWH1f2gj48nd8QadchNEYNGDzzu6UmfY`](https://explorer.solana.com/address/Aw8xmj4cHNVBcWH1f2gj48nd8QadchNEYNGDzzu6UmfY?cluster=devnet):
+Things the two-week scope left out:
 
-| Step | Result | Transaction |
-|------|--------|-------------|
-| `register_token` | Mint authority moves to the config PDA | [3wwjXz…QNky](https://explorer.solana.com/tx/3wwjXz7YGqVYaddEKQJNYzEZKwgmtdepG5Ti7kR31VeRYSM1FtPMXgoAYwFCFTwqHS4k8tsCeBW5bWVCA4aTQNky?cluster=devnet) |
-| `post_attestation`, 1,000 tokens, attestors 1 and 3 | Accepted | [BpE7NK…732jF](https://explorer.solana.com/tx/BpE7NKLF1HKbgKxv1DXPzMX2TaZViXuAjGTXcn76CPZXmyTDKHR8TMsraMvG6kvW7Vt8fCbMF1HV1F1ytt732jF?cluster=devnet) |
-| `mint_tokens` 600 | Accepted, supply 600 | [2ageup…G6tLq](https://explorer.solana.com/tx/2ageupcc3P8ts9MdEt4K4m9otzLwKnSVYPfBeuftdWAYJyZsSVZorxTuYBZLJKPkExJqsNqANEH2HW5mwJYG6tLq?cluster=devnet) |
-| `mint_tokens` 500 more | Refused, `ExceedsReserves` (0x177b); supply stays 600 | [2ysTxF…DD25](https://explorer.solana.com/tx/2ysTxFKDBu28eRUn9zfWU9rGunWsvoCTgnVYvUgGQWTgZDzyP6moS7VrYYjGQtBK3xmFpreziAAchwHxnTZ5DD25?cluster=devnet) |
-| Old authority mints 1 token directly with the token program | Refused, `OwnerMismatch` (0x4) | [3nXeSu…CCKMD](https://explorer.solana.com/tx/3nXeSuFrHvQKufu5iLZgdzvMjTByXgjZsGLwjxzzmyetP9xAUmhAjHvHcySs6hy4ZK6gsWqyHQsKAhdHCcPcCKMD?cluster=devnet) |
+- **`release_authority`**: a paused, time-delayed way for the issuer to take the mint authority back.
+- **Real oracles**: read reserves from a Proof of Reserve feed instead of attestor reports.
+- **Attestor rotation**: replace an attestor without re-registering the token.
+- **Multiple tokens** per deployment, and **Token-2022** support.
 
-## Status
+so on..
 
-All three instructions are built, covered by 31 tests that run the same sBPF v3 binary that is deployed, and checked on devnet with the demo above.
+---
+
+Turbin3 Q4 26 Builders Capstone by **Rahul Krishna [@RahulKrishna15](https://github.com/RahulKrishna15)** & **Leela Sankhar [@0xleelu](https://github.com/0xleelu)**

@@ -205,18 +205,24 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let s = app.session.as_ref().expect("session");
     let st = &s.status;
     let token = s.token.as_ref();
+    let now = st.now_estimate();
     let block = panel("status", false);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     // Verdict: can the minter mint right now?
-    let (title, sub, color) = match st.gate(token) {
+    let (title, sub, color) = match st.gate(token, now) {
         Gate::NoToken => ("NO TOKEN YET", "Issuer → Create stablecoin".to_string(), MUTED),
         Gate::NotRegistered => ("NOT REGISTERED", "Issuer → Register with MintGuard".to_string(), WARN),
         Gate::NoAttestation => ("MINTING BLOCKED", "no reserve attestation yet".to_string(), BAD),
-        Gate::Stale { age, window } => ("MINTING BLOCKED", format!("attestation is {} old · window {}", dur(age), dur(window)), BAD),
+        Gate::Stale { age, window } => {
+            ("MINTING BLOCKED", format!("attestation expired {} ago · window {}", dur(age - window), dur(window)), BAD)
+        }
         Gate::ReservesBelowSupply => ("MINTING BLOCKED", "supply has reached the attested reserves".to_string(), BAD),
-        Gate::Open { headroom } => ("MINTING OPEN", format!("{} tokens of headroom", tokens(headroom)), OK),
+        Gate::Open { headroom } => {
+            let left = st.freshness(now).map(|(left, _)| format!(" · closes in {}", clock(left))).unwrap_or_default();
+            ("MINTING OPEN", format!("{} tokens of headroom{left}", tokens(headroom)), OK)
+        }
     };
     let verdict_lines = vec![
             Line::from(Span::styled(format!("● {title}"), Style::new().fg(color).add_modifier(Modifier::BOLD))),
@@ -235,7 +241,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         lines.push(row("supply", tokens(st.supply)));
         match &st.reserve {
             Some(r) if r.timestamp != 0 => {
-                lines.push(row("reserves", format!("{}   attested {} ago", tokens(r.amount), dur(st.now - r.timestamp))))
+                lines.push(row("reserves", format!("{}   attested {} ago", tokens(r.amount), dur(now - r.timestamp))))
             }
             _ => lines.push(row("reserves", "—".into())),
         }
@@ -248,11 +254,12 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         }
         lines.push(row("recipient", tokens(st.recipient_balance)));
     }
-    // verdict · gap · facts · gap · backing bar, top-aligned.
-    let [verdict, _, facts, _, bar, _] = Layout::vertical([
+    // verdict · gap · facts · gap · freshness bar · backing bar, top-aligned.
+    let [verdict, _, facts, _, fresh_bar, bar, _] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Length(lines.len() as u16),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
@@ -260,6 +267,25 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     .areas(inner);
     f.render_widget(Paragraph::new(verdict_lines), verdict);
     f.render_widget(Paragraph::new(lines), facts);
+
+    // Freshness: time left before the attestation goes stale, draining live.
+    if let Some((left, window)) = st.freshness(now) {
+        let ratio = (left as f64 / window as f64).clamp(0.0, 1.0);
+        let (label, color) = if left > 0 {
+            let color = if ratio > 0.5 { OK } else if ratio > 0.2 { WARN } else { BAD };
+            (format!("fresh    {} left ", clock(left)), color)
+        } else {
+            (format!("stale    {} ago ", dur(-left)), BAD)
+        };
+        f.render_widget(
+            LineGauge::default()
+                .ratio(ratio)
+                .label(Span::styled(format!("{label:<24}"), Style::new().fg(color)))
+                .filled_style(Style::new().fg(color))
+                .unfilled_style(Style::new().fg(MUTED)),
+            fresh_bar,
+        );
+    }
 
     // Backing: supply as a share of reserves.
     let reserves = st.reserve.as_ref().filter(|r| r.timestamp != 0).map(|r| r.amount).unwrap_or(0);
@@ -269,7 +295,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(
             LineGauge::default()
                 .ratio(ratio.min(1.0))
-                .label(Span::styled(format!("backing  {:>3.0}% used ", ratio * 100.0), Style::new().fg(MUTED)))
+                .label(Span::styled(format!("{:<24}", format!("backing  {:.0}% used ", ratio * 100.0)), Style::new().fg(color)))
                 .filled_style(Style::new().fg(color))
                 .unfilled_style(Style::new().fg(MUTED)),
             bar,
@@ -366,6 +392,16 @@ fn tokens(base: u64) -> String {
     let frac = base % UNIT;
     let whole = fmt_int(base / UNIT);
     if frac == 0 { whole } else { format!("{whole}.{frac:06}") }
+}
+
+/// A ticking countdown: 1h 02m 09s / 4m 05s / 37s.
+fn clock(secs: i64) -> String {
+    let s = secs.max(0);
+    if s >= 3600 {
+        format!("{}h {:02}m {:02}s", s / 3600, (s % 3600) / 60, s % 60)
+    } else {
+        dur(s)
+    }
 }
 
 fn dur(secs: i64) -> String {

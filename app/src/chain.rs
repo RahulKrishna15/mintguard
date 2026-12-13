@@ -31,7 +31,7 @@ use {
         path::PathBuf,
         process::{Child, Command, Stdio},
         thread::sleep,
-        time::Duration,
+        time::{Duration, Instant},
     },
 };
 
@@ -217,7 +217,9 @@ impl Token {
 /// What the status panel shows. Every field is read from the chain, never assumed.
 #[derive(Default, Clone)]
 pub struct Status {
+    /// The cluster's clock when this status was read, and when (on this machine).
     pub now: i64,
+    pub fetched_at: Option<Instant>,
     pub issuer_lamports: u64,
     pub supply: u64,
     pub mint_authority: Option<Pubkey>,
@@ -236,16 +238,30 @@ pub enum Gate {
 }
 
 impl Status {
-    /// Whether the minter could mint right now, and if not, why. Mirrors the checks in
+    /// The cluster's clock right now: the last value read plus the time since, so the
+    /// countdown keeps moving between refreshes.
+    pub fn now_estimate(&self) -> i64 {
+        self.now + self.fetched_at.map(|t| t.elapsed().as_secs() as i64).unwrap_or(0)
+    }
+
+    /// Seconds left before the attestation goes stale (negative once it has), with the
+    /// window. None when there is no attestation yet.
+    pub fn freshness(&self, now: i64) -> Option<(i64, i64)> {
+        let (config, reserve) = (self.config.as_ref()?, self.reserve.as_ref()?);
+        (reserve.timestamp != 0)
+            .then(|| (config.staleness_window - (now - reserve.timestamp), config.staleness_window))
+    }
+
+    /// Whether the minter could mint at `now`, and if not, why. Mirrors the checks in
     /// mint_tokens so the audience can predict the program's answer.
-    pub fn gate(&self, token: Option<&Token>) -> Gate {
+    pub fn gate(&self, token: Option<&Token>, now: i64) -> Gate {
         let (Some(_), Some(config), Some(reserve)) = (token, &self.config, &self.reserve) else {
             return if token.is_none() { Gate::NoToken } else { Gate::NotRegistered };
         };
         if reserve.timestamp == 0 {
             return Gate::NoAttestation;
         }
-        let age = self.now - reserve.timestamp;
+        let age = now - reserve.timestamp;
         if age > config.staleness_window {
             return Gate::Stale { age, window: config.staleness_window };
         }
@@ -336,6 +352,7 @@ impl Chain {
     pub fn status(&self, roles: &Roles, token: Option<&Token>) -> Result<Status> {
         let mut s = Status {
             now: self.now()?,
+            fetched_at: Some(Instant::now()),
             issuer_lamports: self.balance(&roles.issuer.pubkey())?,
             ..Default::default()
         };
