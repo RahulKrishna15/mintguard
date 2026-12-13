@@ -13,7 +13,7 @@ use {
         types::{FailedTransactionMetadata, TransactionMetadata},
         LiteSVM,
     },
-    litesvm_token::{get_spl_account, spl_token, CreateMint, TOKEN_ID},
+    litesvm_token::{get_spl_account, spl_token, CreateAssociatedTokenAccount, CreateMint, TOKEN_ID},
     mintguard::{error::MintGuardError, Config, Reserve, CONFIG_SEED, RESERVE_SEED},
     solana_keypair::Keypair,
     solana_message::{Message, VersionedMessage},
@@ -118,6 +118,47 @@ impl Env {
         let mut clock: Clock = self.svm.get_sysvar();
         clock.unix_timestamp = unix_timestamp;
         self.svm.set_sysvar(&clock);
+    }
+
+    /// mint_tokens signed by `signer`, sending `amount` to `recipient` (a token account).
+    pub fn mint_as(&mut self, signer: &Keypair, recipient: &Pubkey, amount: u64) -> TxResult {
+        let ix = Instruction::new_with_bytes(
+            mintguard::id(),
+            &mintguard::instruction::MintTokens { amount }.data(),
+            mintguard::accounts::MintTokens {
+                minter: signer.pubkey(),
+                config: self.config,
+                reserve: self.reserve,
+                mint: self.mint,
+                recipient_token_account: *recipient,
+                token_program: TOKEN_ID,
+            }
+            .to_account_metas(None),
+        );
+        send(&mut self.svm, &[ix], signer, &[])
+    }
+
+    /// The happy path: the registered minter mints.
+    pub fn mint_to(&mut self, recipient: &Pubkey, amount: u64) -> TxResult {
+        let minter = self.minter.insecure_clone();
+        self.mint_as(&minter, recipient, amount)
+    }
+
+    /// Creates the associated token account of `owner` for this mint.
+    pub fn token_account_for(&mut self, owner: &Pubkey) -> Pubkey {
+        let payer = self.admin.insecure_clone();
+        CreateAssociatedTokenAccount::new(&mut self.svm, &payer, &self.mint)
+            .owner(owner)
+            .send()
+            .unwrap()
+    }
+
+    pub fn balance(&self, token_account: &Pubkey) -> u64 {
+        get_spl_account::<spl_token::state::Account>(&self.svm, token_account).unwrap().amount
+    }
+
+    pub fn supply(&self) -> u64 {
+        self.mint_state().supply
     }
 
     pub fn config(&self) -> Config {
