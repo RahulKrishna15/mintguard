@@ -9,7 +9,7 @@ pub use constants::*;
 pub use instructions::*;
 pub use state::*;
 
-declare_id!("4WedZsYFQtY9QFZzPebNekpJMD2ewocUkijvGTpgn4oq");
+declare_id!("C8aMyjfk4RTBJhj5Ugj9RynJyJni1XzAVx3cuFyxCHrU");
 
 #[program]
 pub mod mintguard {
