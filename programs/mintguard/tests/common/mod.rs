@@ -99,6 +99,7 @@ impl Env {
             mintguard::accounts::PostAttestation {
                 attestor_a: a.pubkey(),
                 attestor_b: b.pubkey(),
+                mint: self.mint,
                 config: self.config,
                 reserve: self.reserve,
             }

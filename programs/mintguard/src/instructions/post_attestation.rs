@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token::Mint;
 
 use crate::{error::MintGuardError, Config, Reserve, CONFIG_SEED, RESERVE_SEED};
 
@@ -7,12 +8,16 @@ pub struct PostAttestation<'info> {
     pub attestor_a: Signer<'info>,
     pub attestor_b: Signer<'info>,
 
-    // The mint is not passed in: the config already records it, and the seeds
-    // check that config and reserve both belong to that same mint.
-    #[account(seeds = [CONFIG_SEED, config.mint.as_ref()], bump = config.bump)]
+    pub mint: Account<'info, Mint>,
+
+    #[account(
+        seeds = [CONFIG_SEED, mint.key().as_ref()],
+        bump = config.bump,
+        has_one = mint,
+    )]
     pub config: Account<'info, Config>,
 
-    #[account(mut, seeds = [RESERVE_SEED, config.mint.as_ref()], bump = reserve.bump)]
+    #[account(mut, seeds = [RESERVE_SEED, mint.key().as_ref()], bump = reserve.bump)]
     pub reserve: Account<'info, Reserve>,
 }
 

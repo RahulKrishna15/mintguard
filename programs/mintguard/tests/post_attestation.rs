@@ -2,7 +2,13 @@
 
 mod common;
 
-use {common::*, mintguard::error::MintGuardError};
+use {
+    anchor_lang::{solana_program::instruction::Instruction, InstructionData, ToAccountMetas},
+    common::*,
+    litesvm_token::CreateMint,
+    mintguard::error::MintGuardError,
+    solana_signer::Signer,
+};
 
 /// A registered token with the on-chain clock at `now`.
 fn registered_at(now: i64) -> Env {
@@ -118,4 +124,29 @@ fn req11_timestamp_equal_to_now_is_accepted() {
     e.attest(1_000, 100).unwrap();
 
     assert_eq!(e.reserve().timestamp, 100);
+}
+
+#[test]
+fn mint_that_does_not_match_the_config_is_refused() {
+    let mut e = registered_at(100);
+    let (x, y) = (e.attestors[0].insecure_clone(), e.attestors[1].insecure_clone());
+    let admin = e.admin.insecure_clone();
+    let other_mint = CreateMint::new(&mut e.svm, &admin).decimals(6).send().unwrap();
+
+    // Correct config and reserve, but another token's mint.
+    let ix = Instruction::new_with_bytes(
+        mintguard::id(),
+        &mintguard::instruction::PostAttestation { amount: 1_000, timestamp: 50 }.data(),
+        mintguard::accounts::PostAttestation {
+            attestor_a: x.pubkey(),
+            attestor_b: y.pubkey(),
+            mint: other_mint,
+            config: e.config,
+            reserve: e.reserve,
+        }
+        .to_account_metas(None),
+    );
+
+    assert!(send(&mut e.svm, &[ix], &x, &[&y]).is_err());
+    assert_eq!(e.reserve().timestamp, 0);
 }
